@@ -77,21 +77,21 @@ function floorNoticeGate(serverRows: ServerWorktreeRows): RowNoticeGate {
       waiting.set(environmentId, true)
       return
     }
-    if (!serverRows.reads?.deferred(environmentId)) {
+    const { reads } = serverRows
+    if (!reads?.deferred(environmentId)) {
       announce()
       return
     }
     waiting.set(environmentId, false)
-    void serverRows
-      .refresh(environmentId, undefined, exact ? 'exact' : 'coarse')
-      .catch(() => undefined)
-      .then(() => {
-        const heardAgain = waiting.get(environmentId)
-        waiting.delete(environmentId)
-        announce()
-        if (heardAgain) {
-          again()
-        }
-      })
+    // One read, not the whole refresh: a producer's refresh lasts while changes keep coming.
+    void reads.afterNextRead(environmentId).then(() => {
+      const heardAgain = waiting.get(environmentId)
+      waiting.delete(environmentId)
+      announce()
+      if (heardAgain) {
+        again()
+      }
+    })
+    void serverRows.refresh(environmentId, undefined, exact ? 'exact' : 'coarse').catch(() => {})
   }
 }

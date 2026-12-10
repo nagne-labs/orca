@@ -53,6 +53,13 @@ type ServerReads = {
   queue: Promise<unknown>
   // Aborted when the server is forgotten: a floor wait ends and no read is sent.
   retired: AbortController
+  landed: (() => void)[]
+}
+
+function land(server: ServerReads): void {
+  for (const resolve of server.landed.splice(0)) {
+    resolve()
+  }
 }
 
 function jittered(ms: number): number {
@@ -73,7 +80,7 @@ export class ServerReadsInParts {
     const server = this.serverFor(environmentId)
     const read = (method: 'worktree.ps', params: unknown) => {
       const reply = server.queue.then(() => this.read(server, call, method, params, timeoutMs))
-      server.queue = reply.catch(() => undefined)
+      server.queue = reply.catch(() => undefined).then(() => land(server))
       return reply
     }
     // Not cut short by any caller: the read sent after it is the trailing read for changes heard meanwhile.
@@ -100,12 +107,22 @@ export class ServerReadsInParts {
     return (this.servers.get(environmentId)?.floorAt ?? 0) > performance.now()
   }
 
+  /** Settles when this server's next read lands, or when it is forgotten. */
+  afterNextRead(environmentId: string): Promise<void> {
+    const server = this.servers.get(environmentId)
+    return server ? new Promise((resolve) => server.landed.push(resolve)) : Promise.resolve()
+  }
+
   refused(environmentId: string): boolean {
     return (this.servers.get(environmentId)?.refusedUntil ?? 0) > performance.now()
   }
 
   forget(environmentId: string): void {
-    this.servers.get(environmentId)?.retired.abort()
+    const server = this.servers.get(environmentId)
+    if (server) {
+      server.retired.abort()
+      land(server)
+    }
     this.servers.delete(environmentId)
   }
 
@@ -130,7 +147,8 @@ export class ServerReadsInParts {
       refusal: null,
       refusedUntil: 0,
       queue: Promise.resolve(),
-      retired: new AbortController()
+      retired: new AbortController(),
+      landed: []
     }
     this.servers.set(environmentId, server)
     return server

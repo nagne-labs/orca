@@ -25,7 +25,7 @@ import { MobileRelayHostCatalog, type ServerWorktreeRows } from './mobile-relay-
 import { OnDemandServerWorktreeRows } from './on-demand-server-worktree-rows'
 import type { DescribedRelayHost } from './mobile-relay-host-descriptions'
 import type { RelayHostRowsAnnouncer } from './mobile-relay-host-rows-announcer'
-import { refreshRelayedRows } from './mobile-relay-host-rows-reads'
+import { announceRowChanges, refreshRelayedRows } from './mobile-relay-host-rows-reads'
 import { ServerReadsInParts, type ServerCall } from './server-reads-in-parts'
 import { fetchServerWorktreeRows } from './server-worktree-fetch'
 
@@ -420,6 +420,41 @@ describe('phone reads during a floor', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     await bounded
     expect(refreshed).toHaveBeenCalledTimes(2)
+  })
+
+  it('sends a held notice once one read lands, though the refresh loop behind it keeps going', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    const server = stagingServer(new RuntimeRpcStagedReplies(() => 'rt-1'))
+    const reads = new ServerReadsInParts()
+    const reader = reads.forServer('env-1', server.call)
+    await reader('worktree.ps', {})
+    // As a producer's refresh: one read after the floor, then more while changes keep coming.
+    const refresh = async () => {
+      await reader.floor()
+      await reader('worktree.ps', {})
+      await new Promise(() => {})
+    }
+    let rowsChanged: () => void = () => {}
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the announcer reads only these.
+    const hosts = {
+      watchChanges: (_host: unknown, _expected: unknown, callbacks: WatchCallbacks) => {
+        rowsChanged = () => callbacks.onRowsChanged?.()
+        return { close: () => {}, current: () => true }
+      },
+      onStatusChanged: () => () => {},
+      onEnvironmentRetired: () => () => {}
+    } as unknown as MobileDesktopRelayHosts
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the announcer reads only these.
+    const serverRows = { reads, refresh } as unknown as ServerWorktreeRows
+    const changed = vi.fn()
+    const { announcer } = announceRowChanges({ hosts, serverRows }, changed)
+    announcer.hold(host, { connectionId: 'phone-1', onClose: () => {} })
+
+    rowsChanged()
+    await vi.advanceTimersByTimeAsync(2_000 * PARTS * 0.8 - 1_000)
+    expect(changed).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(changed).toHaveBeenCalledTimes(1)
   })
 
   it('sends a notice heard during a floor once the read after it lands, and forgets the floor on retirement', async () => {

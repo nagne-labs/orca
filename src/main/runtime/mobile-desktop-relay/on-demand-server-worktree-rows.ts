@@ -42,7 +42,6 @@ export class OnDemandServerWorktreeRows implements ServerWorktreeRows {
   private readonly refreshing = new Map<string, Promise<MobileDesktopRelayListing | undefined>>()
 
   readonly reads = new ServerReadsInParts()
-
   constructor(private readonly hosts: MobileDesktopRelayHosts) {}
 
   // Disconnects retain rows; prune only removed servers when syncing.
