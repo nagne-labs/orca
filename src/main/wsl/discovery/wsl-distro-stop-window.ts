@@ -98,6 +98,18 @@ export function wslStopConfirmFloor(distro: string): number {
   return Math.max(stoppedAt + WSL_STOP_CONFIRM_MS, wslDistroWokenAt(distro))
 }
 
+/**
+ * The earliest start a list naming the distro must have to prove it runs now: past any stop's
+ * settle and confirm windows. A wake voids only "stopped" answers: a user act never stops a distro.
+ */
+export function wslRunningProofFloor(distro: string): number {
+  const stoppedAt = mayHaveStoppedAt.get(wslStopWindowKey(distro))
+  return Math.max(
+    stoppedAt === undefined ? -Infinity : stoppedAt + WSL_STOP_SETTLE_MS,
+    wslStopConfirmFloor(distro)
+  )
+}
+
 /** The earliest start a read naming the distro may have to prove it runs: settled and confirmed. */
 export function confirmedWslRunningFloor(distro: string): number {
   return Math.max(settledWslRunningFloor(distro), wslStopConfirmFloor(distro))
