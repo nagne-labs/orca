@@ -16,6 +16,16 @@ export type PhoneWake = 'never' | 'status' | 'call'
 // Longer than the 5 min idle timeout, so a phone's status probes cannot keep a host awake.
 const PHONE_STATUS_WAKE_INTERVAL_MS = 15 * 60_000
 
+/** What a relayed request opening `method` may do to an idle-stopped host. `background`: the
+ *  client tagged it a poll (a catalog load, a status sync), so nobody asked for it (E9). */
+export function phoneWakeFor(method: string | undefined, background = false): PhoneWake {
+  // No method (a grant resync) is nobody asking, so it never wakes.
+  if (method === undefined || background) {
+    return 'never'
+  }
+  return method === 'status.get' ? 'status' : 'call'
+}
+
 /** What a paired phone may know of a host: `stopped` only once a stop was confirmed. */
 export type WslHostPhoneReach = 'hidden' | 'ready' | 'stopped' | 'unavailable'
 

@@ -62,6 +62,15 @@ beforeEach(() => {
 })
 
 describe('a paired machine’s relayed WSL host status', () => {
+  it('never reads a host its machine stopped idle, keeping its last status (E9)', async () => {
+    await syncRelayedWslHostStatuses([view], appStore(), async () => status)
+    const readStatus = vi.fn(async () => status)
+    await syncRelayedWslHostStatuses([{ ...view, idle: true }], appStore(), readStatus)
+    // Its machine would wake it for this read, which may boot its distro with nobody asking.
+    expect(readStatus).not.toHaveBeenCalled()
+    expect(capabilities()).toContain(STRUCTURED_AGENT_SESSION_RUNTIME_CAPABILITY)
+  })
+
   it('gives Chat the host’s own capabilities once its machine lists it, across catalog reads', async () => {
     expect(capabilities()).toBeNull()
     await syncRelayedWslHostStatuses([view], appStore(), async () => status)

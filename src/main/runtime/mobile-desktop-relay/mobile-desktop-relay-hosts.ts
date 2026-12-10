@@ -35,6 +35,8 @@ export type MobileDesktopRelayHostListing = {
   stoppedOnDesktop?: true
   /** This desktop's own WSL host, not connected here (yet unconfirmed stopped). */
   unavailableOnDesktop?: true
+  /** This desktop's own WSL host, stopped idle by Orca: only a person's call wakes it. */
+  idleOnDesktop?: true
 }
 
 /** Bound calls and reject stale pairing/runtime identity via expected. */
@@ -57,7 +59,9 @@ export type MobileDesktopRelayHosts = {
   resolve: (
     environmentId: string,
     openingMethod?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    /** Its client tagged the opening request a poll: it never wakes a WSL host Orca stopped idle. */
+    openingBackground?: boolean
   ) => Promise<MobileDesktopRelayHost | null>
   /** Where a recipe VM behind this server stands, for a request that opens a workspace. */
   serverStateForOpening?: (

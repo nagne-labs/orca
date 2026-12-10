@@ -87,12 +87,18 @@ export class RelayLink {
 
   async prepare(
     hosts: Pick<MobileDesktopRelayHosts, 'resolve' | 'userDisconnects'>,
-    openingMethod: string
+    openingMethod: string,
+    background = false
   ): Promise<MobileDesktopRelayHost | null> {
     this.preparingOpen = recipeVmWakeIntentFor(openingMethod) === 'wake'
     const disconnects = hosts.userDisconnects?.(this.environmentId)
     // An ended link (its phone gone) stops waiting on a VM wake.
-    const host = await hosts.resolve(this.environmentId, openingMethod, this.abortController.signal)
+    const host = await hosts.resolve(
+      this.environmentId,
+      openingMethod,
+      this.abortController.signal,
+      background
+    )
     this.abortController.signal.throwIfAborted()
     // Retired while preparing: only the re-pair this link's own open woke is allowed through.
     if (this.retiredWhilePreparing && !host?.wokenByOpening) {

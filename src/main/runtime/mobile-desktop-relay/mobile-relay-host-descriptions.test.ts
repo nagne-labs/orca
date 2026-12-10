@@ -4,7 +4,10 @@ import type { MobileDesktopRelayHostListing } from './mobile-desktop-relay-hosts
 
 // Phones read these flags, not health, to explain a WSL host the desktop can't reach (#52540).
 function describedWslHost(
-  flags: Pick<MobileDesktopRelayHostListing, 'stoppedOnDesktop' | 'unavailableOnDesktop'>
+  flags: Pick<
+    MobileDesktopRelayHostListing,
+    'stoppedOnDesktop' | 'unavailableOnDesktop' | 'idleOnDesktop'
+  >
 ) {
   return describeRelayHostListing({
     environments: [
@@ -41,5 +44,16 @@ describe('describeRelayHostListing for a WSL host the desktop has not connected'
       unavailableOnDesktop: true,
       wsl: { distro: 'Ubuntu-24.04' }
     })
+  })
+})
+
+describe('describeRelayHostListing for a WSL host Orca stopped idle', () => {
+  // A phone's own call may wake it, so it stays listed; paired clients only follow it awake.
+  it('tells paired clients it is idle, so their own streams and reads leave it asleep', () => {
+    expect(describedWslHost({ idleOnDesktop: true })?.wsl).toEqual({
+      distro: 'Ubuntu-24.04',
+      idle: true
+    })
+    expect(describedWslHost({})?.wsl).toEqual({ distro: 'Ubuntu-24.04' })
   })
 })
