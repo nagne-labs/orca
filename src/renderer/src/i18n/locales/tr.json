@@ -32083,5 +32083,12 @@
     "plugins": {
       "unavailableOnPage": "Bu sayfada kullanılamaz"
     }
+  },
+  "hosts": {
+    "relayedWsl": {
+      "asleepOn": "{{machine}} üzerinde uyku modunda",
+      "wake": "{{distro}} uyandır",
+      "wakeFailed": "{{distro}} uyandırılamadı"
+    }
   }
 }

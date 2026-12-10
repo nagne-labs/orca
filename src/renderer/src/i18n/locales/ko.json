@@ -32006,5 +32006,12 @@
     "plugins": {
       "unavailableOnPage": "이 페이지에서는 사용할 수 없습니다"
     }
+  },
+  "hosts": {
+    "relayedWsl": {
+      "asleepOn": "{{machine}}에서 절전 중",
+      "wake": "{{distro}} 깨우기",
+      "wakeFailed": "{{distro}}을(를) 깨우지 못했습니다"
+    }
   }
 }

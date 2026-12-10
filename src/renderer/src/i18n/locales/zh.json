@@ -31704,5 +31704,12 @@
     "plugins": {
       "unavailableOnPage": "在此页面不可用"
     }
+  },
+  "hosts": {
+    "relayedWsl": {
+      "asleepOn": "在 {{machine}} 上休眠中",
+      "wake": "唤醒 {{distro}}",
+      "wakeFailed": "无法唤醒 {{distro}}"
+    }
   }
 }

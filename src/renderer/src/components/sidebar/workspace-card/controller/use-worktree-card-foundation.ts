@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { useRelayedWslHostAsleepLabel } from '@/runtime/hosts/relayed-wsl-hosts/relayed-wsl-host-wake'
 
 import { DEFAULT_AGENT_ACTIVITY_DISPLAY_MODE } from '../../../../../../shared/agent-status/presentation/agent-activity-display-mode'
 import { getWorktreeCardDetails } from '../../../../../../shared/worktree/row-display/card-properties'
@@ -233,6 +234,8 @@ export function useWorktreeCardFoundation({
     : null
   // Missing runtime probe data means unknown, not disconnected.
   const isRuntimeDisconnected = useRuntimeHostDisconnected(runtimeOwnerEnvironmentId || null)
+  // A paired machine's WSL host its machine stopped idle: its last workspaces stay, dimmed.
+  const runtimeAsleepLabel = useRelayedWslHostAsleepLabel(runtimeHostId)
   // Reconnecting hosts are not 'disconnected', but a request to one only waits out the connect bound.
   const isRuntimeKnownUnreachable = useRuntimeHostStatusSelector(
     runtimeOwnerEnvironmentId || null,
@@ -283,6 +286,7 @@ export function useWorktreeCardFoundation({
     runtimeHostId,
     runtimeHostLabel,
     isRuntimeDisconnected,
+    runtimeAsleepLabel,
     isRuntimeKnownUnreachable,
     titleRenaming,
     setTitleRenaming,

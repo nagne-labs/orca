@@ -32167,5 +32167,12 @@
     "plugins": {
       "unavailableOnPage": "No disponible en esta página"
     }
+  },
+  "hosts": {
+    "relayedWsl": {
+      "asleepOn": "En reposo en {{machine}}",
+      "wake": "Activar {{distro}}",
+      "wakeFailed": "No se pudo activar {{distro}}"
+    }
   }
 }

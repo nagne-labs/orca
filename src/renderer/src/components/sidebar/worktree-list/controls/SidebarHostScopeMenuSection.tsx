@@ -1,12 +1,17 @@
 import { relayedWslHostOf } from '../../../../../../shared/remote-runtime/relay/relayed-wsl-hosts'
 import React, { useMemo } from 'react'
+import { Sunrise } from 'lucide-react'
 import {
   DropdownMenuCheckboxItem,
+  DropdownMenuItem,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger
 } from '@/components/ui/dropdown-menu'
-import { ALL_EXECUTION_HOSTS_SCOPE } from '../../../../../../shared/execution-host/execution-host'
+import {
+  ALL_EXECUTION_HOSTS_SCOPE,
+  parseExecutionHostId
+} from '../../../../../../shared/execution-host/execution-host'
 import type {
   VisibleWorkspaceHostIds,
   WorkspaceHostScope
@@ -27,6 +32,12 @@ import {
   translateExecutionHostDetail,
   translateHostDisplayLabel
 } from '../../../../runtime/hosts/display/execution-host-label'
+import {
+  relayedWslHostAsleepDistro,
+  relayedWslHostAsleepLabel,
+  reloadAllHostCatalogs,
+  wakeRelayedWslHost
+} from '../../../../runtime/hosts/relayed-wsl-hosts/relayed-wsl-host-wake'
 
 type SidebarHostScopeMenuSectionProps = {
   hostVisibilityLabel: string
@@ -60,6 +71,11 @@ function getHostMetadata(host: SidebarHostOption, t: Translate = translate): str
       'Update Orca on {{distro}} to open its projects here',
       { distro: relayed.distro }
     )
+  }
+  // Its machine stopped it idle: it keeps its place here even with no workspaces listed.
+  const asleep = relayedWslHostAsleepLabel(host.id, t)
+  if (asleep) {
+    return asleep
   }
   const presenceLabel =
     host.presence === 'active'
@@ -156,25 +172,51 @@ export function SidebarHostScopeMenuSection({
         {/* Bound up to 50 host rows plus pinned matches so the menu stays on screen. */}
         <div className="max-h-80 overflow-y-auto scrollbar-sleek">
           {rows.shown.map((host) => (
-            <DropdownMenuCheckboxItem
-              key={host.id}
-              checked={!allVisible && checkedRowIds.has(host.id)}
-              disabled={!allVisible && checkedRowIds.has(host.id) && checkedRowIds.size <= 1}
-              onCheckedChange={() => toggleHost(host)}
-              onSelect={(e) => e.preventDefault()}
-              className="min-h-11 items-start py-1.5"
-            >
-              <span className="flex min-w-0 flex-col gap-0.5">
-                <span className="truncate">{translateHostDisplayLabel(host, t)}</span>
-                <span className="text-[11px] font-normal text-muted-foreground">
-                  {getHostMetadata(host, t)}
+            <React.Fragment key={host.id}>
+              <DropdownMenuCheckboxItem
+                checked={!allVisible && checkedRowIds.has(host.id)}
+                disabled={!allVisible && checkedRowIds.has(host.id) && checkedRowIds.size <= 1}
+                onCheckedChange={() => toggleHost(host)}
+                onSelect={(e) => e.preventDefault()}
+                className="min-h-11 items-start py-1.5"
+              >
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span className="truncate">{translateHostDisplayLabel(host, t)}</span>
+                  <span className="text-[11px] font-normal text-muted-foreground">
+                    {getHostMetadata(host, t)}
+                  </span>
                 </span>
-              </span>
-            </DropdownMenuCheckboxItem>
+              </DropdownMenuCheckboxItem>
+              <RelayedWslWakeItem hostId={host.id} t={t} />
+            </React.Fragment>
           ))}
         </div>
         <HostListOverflowNote hiddenCount={rows.hiddenCount} />
       </DropdownMenuSubContent>
     </DropdownMenuSub>
+  )
+}
+
+/** Wake for a paired machine's WSL host its machine stopped idle: the person's act that wakes it,
+ *  reachable even when it has no workspaces listed to open (E9). */
+function RelayedWslWakeItem({
+  hostId,
+  t
+}: {
+  hostId: string
+  t: Translate
+}): React.JSX.Element | null {
+  const distro = relayedWslHostAsleepDistro(hostId)
+  const parsed = parseExecutionHostId(hostId)
+  if (!distro || parsed?.kind !== 'runtime') {
+    return null
+  }
+  return (
+    <DropdownMenuItem
+      onSelect={() => void wakeRelayedWslHost(parsed.environmentId, reloadAllHostCatalogs)}
+    >
+      <Sunrise className="size-3.5" />
+      {t('hosts.relayedWsl.wake', 'Wake {{distro}}', { distro })}
+    </DropdownMenuItem>
   )
 }

@@ -33516,5 +33516,12 @@
       "earlierSuffix": "(предыдущая заметка)",
       "fromSuffix": "(заметка от {{clock}})"
     }
+  },
+  "hosts": {
+    "relayedWsl": {
+      "asleepOn": "Спит на {{machine}}",
+      "wake": "Разбудить {{distro}}",
+      "wakeFailed": "Не удалось разбудить {{distro}}"
+    }
   }
 }

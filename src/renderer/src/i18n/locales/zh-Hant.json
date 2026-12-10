@@ -31212,5 +31212,12 @@
     "plugins": {
       "unavailableOnPage": "在此頁面無法使用"
     }
+  },
+  "hosts": {
+    "relayedWsl": {
+      "asleepOn": "在 {{machine}} 上休眠中",
+      "wake": "喚醒 {{distro}}",
+      "wakeFailed": "無法喚醒 {{distro}}"
+    }
   }
 }

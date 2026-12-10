@@ -36,6 +36,7 @@ export function WorktreeCardSurface({ card }: { card: WorktreeCardController }):
     titleRenaming,
     isDeleting,
     isRuntimeDisconnected,
+    runtimeAsleepLabel,
     isQueuedForDeletion,
     deleteLabel,
     handleClick,
@@ -105,8 +106,11 @@ export function WorktreeCardSurface({ card }: { card: WorktreeCardController }):
         titleRenaming && '!border-transparent !bg-transparent !shadow-none !ring-0',
         isDeleting && 'opacity-50 grayscale cursor-not-allowed',
         // Dim disconnected runtimes only; ancestor opacity would make the SSH control’s error tint/spinner illegible.
-        isRuntimeDisconnected && !isDeleting && 'opacity-60'
+        (isRuntimeDisconnected || runtimeAsleepLabel) && !isDeleting && 'opacity-60'
       )}
+      // An asleep host's workspace says why it is dimmed; opening it wakes the host.
+      title={runtimeAsleepLabel ?? undefined}
+      data-worktree-card-asleep={runtimeAsleepLabel ? '' : undefined}
       data-worktree-card-surface="true"
       data-worktree-card-v2={newCardStyleV2 ? '' : undefined}
       data-worktree-card-single-line={titleOnlyCard || undefined}

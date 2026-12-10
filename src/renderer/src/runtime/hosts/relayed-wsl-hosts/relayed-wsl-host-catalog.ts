@@ -78,19 +78,29 @@ export function setRelayedWslHostStatusStore(store: RelayedWslHostStatusStore | 
   statusStore = store
 }
 
+// The hosts the latest list's status read found awake; null without a status store (no gate).
+let answeredHosts: Promise<ReadonlySet<string> | null> = Promise.resolve(null)
+
 const catalog = new RelayedWslHostCatalog(
   async () => await window.api.runtimeEnvironments.listRelayedWslHosts?.(),
   (views) => {
     setRelayedWslHosts(views)
     forgetChangedListings(views)
-    if (statusStore) {
-      void syncRelayedWslHostStatuses(views, statusStore)
-    }
+    answeredHosts = statusStore
+      ? syncRelayedWslHostStatuses(views, statusStore)
+      : Promise.resolve(null)
   }
 )
 
 export function refreshRelayedWslHosts(): Promise<readonly RelayedWslHostView[]> {
   return catalog.refresh()
+}
+
+/** Which listed hosts answered the latest list's status read, a read their machine never wakes them
+ *  for. An automatic catalog load reads only these: a host that idle-stopped after its machine
+ *  listed it fails that read, so the load's own calls never reach (and wake) it (E9). */
+export function relayedWslHostsAnsweringStatus(): Promise<ReadonlySet<string> | null> {
+  return answeredHosts
 }
 
 // The listing each host was last re-read for. Every read publishes a new list, so the key is what

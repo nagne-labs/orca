@@ -33975,7 +33975,10 @@
   "hosts": {
     "relayedWsl": {
       "label": "{{distro}} on {{machine}}",
-      "needsUpdate": "Update Orca on {{distro}} to open its projects here"
+      "needsUpdate": "Update Orca on {{distro}} to open its projects here",
+      "asleepOn": "Asleep on {{machine}}",
+      "wake": "Wake {{distro}}",
+      "wakeFailed": "Couldn’t wake {{distro}}"
     }
   },
   "shell": {

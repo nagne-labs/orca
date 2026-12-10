@@ -1,4 +1,7 @@
-import { refreshRelayedWslHosts } from '@/runtime/hosts/relayed-wsl-hosts/relayed-wsl-host-catalog'
+import {
+  refreshRelayedWslHosts,
+  relayedWslHostsAnsweringStatus
+} from '@/runtime/hosts/relayed-wsl-hosts/relayed-wsl-host-catalog'
 import { followableRelayedWslHostIds } from '../../../../shared/remote-runtime/relay/relayed-wsl-hosts'
 import type { AppState } from '../types'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
@@ -152,8 +155,17 @@ export async function loadRuntimeHostCatalogs(
         onListed?.([...environmentIds, ...relayed.map((host) => host.environmentId)])
       }
       // E9: an idle-stopped host keeps its last catalog; reading it would wake it (and may boot
-      // its distro) with nobody asking. Opening one of its workspaces wakes it.
-      await Promise.all(followableRelayedWslHostIds(relayed).map(loadHost))
+      // its distro) with nobody asking. Opening one of its workspaces, or Wake, wakes it. One that
+      // stopped since it was listed fails the status read its machine never wakes it for.
+      const answered = await relayedWslHostsAnsweringStatus()
+      if (!isCurrentLoad()) {
+        return
+      }
+      await Promise.all(
+        followableRelayedWslHostIds(relayed)
+          .filter((environmentId) => !answered || answered.has(environmentId))
+          .map(loadHost)
+      )
     })
   ])
 }

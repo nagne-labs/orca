@@ -2,12 +2,13 @@ import { translate } from '@/i18n/i18n'
 import type { Translate } from '@/i18n/use-translate'
 import { translateExecutionHostDetail } from '../../../../runtime/hosts/display/execution-host-label'
 import type { HostHeaderRow } from '../../../../../../shared/sidebar-list/hosts/host-section-rows'
+import { relayedWslHostAsleepLabel } from '@/runtime/hosts/relayed-wsl-hosts/relayed-wsl-host-wake'
 
 export function getHostHeaderDetail(
   row: Pick<
     HostHeaderRow,
     'health' | 'blockedReason' | 'vmState' | 'connectionStatus' | 'kind' | 'detail'
-  >,
+  > & { hostId?: HostHeaderRow['hostId'] },
   t: Translate = translate
 ): { text: string; isWarning: boolean } | null {
   // A VM's lifecycle names the state; suspended is intentional, so only failures warn.
@@ -22,6 +23,11 @@ export function getHostHeaderDetail(
       text: t('auto.components.sidebar.WorktreeList.hostVmResumeFailed', 'Resume failed'),
       isWarning: true
     }
+  }
+  // A paired machine's WSL host its machine stopped idle: its last workspaces stay, asleep.
+  const asleep = row.health === 'suspended' ? relayedWslHostAsleepLabel(row.hostId, t) : null
+  if (asleep) {
+    return { text: asleep, isWarning: false }
   }
   if (row.health === 'suspended') {
     return {

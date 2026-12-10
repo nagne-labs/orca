@@ -31227,5 +31227,12 @@
     "plugins": {
       "unavailableOnPage": "このページでは使用できません"
     }
+  },
+  "hosts": {
+    "relayedWsl": {
+      "asleepOn": "{{machine}} でスリープ中",
+      "wake": "{{distro}} を起動",
+      "wakeFailed": "{{distro}} を起動できませんでした"
+    }
   }
 }

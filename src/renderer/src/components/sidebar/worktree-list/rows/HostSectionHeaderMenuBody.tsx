@@ -8,6 +8,7 @@ import {
   PlugZap,
   RefreshCw,
   Settings2,
+  Sunrise,
   Trash2
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -28,6 +29,11 @@ import { parseExecutionHostId } from '../../../../../../shared/execution-host/ex
 import { runtimePairingRepairRoute } from '../../../../../../shared/remote-runtime/host-catalog/runtime-environments'
 import { describeRuntimeCompatBlock } from '@/runtime/hosts/display/runtime-host-copy'
 import { startWslHostAndReloadProjects } from '@/runtime/hosts/wsl/wsl-host-user-start'
+import {
+  reloadAllHostCatalogs,
+  relayedWslHostAsleepDistro,
+  wakeRelayedWslHost
+} from '@/runtime/hosts/relayed-wsl-hosts/relayed-wsl-host-wake'
 import { clearRuntimeCompatibilityCache } from '@/runtime/rpc/compatibility/runtime-compatibility-cache'
 import { unwrapRuntimeRpcResult } from '@/runtime/rpc/calls/runtime-rpc-result'
 import type { RuntimeStatus } from '../../../../../../shared/remote-runtime/session-graph/runtime-session-contracts'
@@ -98,6 +104,7 @@ export function HostSectionHeaderMenuBody({
   const stoppedWslDistro = useAppStore((s) =>
     selectStartableStoppedWslDistro(s, runtimeEnvironmentId)
   )
+  const asleepRelayedDistro = relayedWslHostAsleepDistro(row.hostId)
   const model = buildHostHeaderMenuModel({
     kind: row.kind,
     health: row.health,
@@ -105,7 +112,8 @@ export function HostSectionHeaderMenuBody({
     compatibility: row.compatibility,
     blockedReason: row.blockedReason,
     repairableWithAccessLink,
-    wslDistroStopped: stoppedWslDistro !== null
+    wslDistroStopped: stoppedWslDistro !== null,
+    relayedWslAsleep: asleepRelayedDistro !== null
   })
   const removalTarget = resolveHostRemoval(row.hostId)
 
@@ -229,6 +237,17 @@ export function HostSectionHeaderMenuBody({
               {t('components.native-chat.hostOutage.startDistro', 'Start {{distro}}', {
                 distro: stoppedWslDistro
               })}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        {model.actions.includes('relayed-wsl-wake') && runtimeEnvironmentId && (
+          <>
+            <DropdownMenuItem
+              onSelect={() => void wakeRelayedWslHost(runtimeEnvironmentId, reloadAllHostCatalogs)}
+            >
+              <Sunrise className="size-3.5" />
+              {t('hosts.relayedWsl.wake', 'Wake {{distro}}', { distro: asleepRelayedDistro })}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
           </>

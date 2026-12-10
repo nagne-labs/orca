@@ -5,6 +5,10 @@ import type { RelayedWslHostView } from '../../../../shared/remote-runtime/relay
 import { setRelayedWslHosts } from '../../../../shared/remote-runtime/relay/relayed-wsl-hosts'
 import { useAppStore } from '@/store'
 import { loadRuntimeHostCatalogs } from './host-catalog-fence'
+import {
+  refreshRelayedWslHosts,
+  setRelayedWslHostStatusStore
+} from '@/runtime/hosts/relayed-wsl-hosts/relayed-wsl-host-catalog'
 
 const host = (distro: string, stopped = false, idle = false): RelayedWslHostView => ({
   environmentId: `relayed-wsl:win:${distro}`,
@@ -64,4 +68,46 @@ it('lists stopped and idle relayed hosts once their machine answers, and never r
     'win'
   ])
   expect(loaded).toEqual(['win', 'relayed-wsl:win:Ubuntu'])
+})
+
+it('loads only relayed hosts that answered the status read their machine never wakes them for', async () => {
+  const statusReads: { selector: string; background?: boolean }[] = []
+  vi.stubGlobal('window', {
+    api: {
+      runtimeEnvironments: {
+        list: async () => [{ id: 'win' }],
+        listRelayedWslHosts: async () => [
+          { pairedEnvironmentId: 'win', hosts: [host('Ubuntu'), host('Kali')] }
+        ],
+        // Kali idle-stopped after its machine listed it: the tagged read is refused, not a wake.
+        call: async (args: { selector: string; background?: boolean }) => {
+          statusReads.push(args)
+          return args.selector.endsWith('Kali')
+            ? { id: 'status.get', ok: false, error: { code: 'remote_runtime_unavailable' } }
+            : { id: 'status.get', ok: true, result: { runtimeId: 'wsl' }, _meta: {} }
+        }
+      }
+    }
+  })
+  setRelayedWslHostStatusStore({
+    statusIds: () => [],
+    publish: () => {},
+    clear: () => {},
+    machineConnected: () => true
+  })
+  try {
+    const loaded: string[] = []
+    await loadRuntimeHostCatalogs(useAppStore.getState, 'repos', async (target) => {
+      loaded.push(target.environmentId)
+    })
+    expect(loaded.toSorted()).toEqual(['relayed-wsl:win:Ubuntu', 'win'])
+    expect(statusReads.every((read) => read.background === true)).toBe(true)
+  } finally {
+    setRelayedWslHostStatusStore(null)
+    vi.stubGlobal('window', {
+      api: { runtimeEnvironments: { list: async () => [], listRelayedWslHosts: async () => [] } }
+    })
+    // The catalog is module state: the next file must not see these hosts.
+    await refreshRelayedWslHosts()
+  }
 })

@@ -80,7 +80,10 @@ export function annotateRelayedWslHosts(hosts: Map<ExecutionHostId, ExecutionHos
             health:
               view.relay !== 'ready' || view.stopped
                 ? ('disconnected' as const)
-                : (paired?.health ?? 'connecting')
+                : // Asleep on purpose, like a suspended VM: muted, never an error (E9).
+                  view.idle && paired?.health === 'available'
+                  ? ('suspended' as const)
+                  : (paired?.health ?? 'connecting')
           })
     })
   }

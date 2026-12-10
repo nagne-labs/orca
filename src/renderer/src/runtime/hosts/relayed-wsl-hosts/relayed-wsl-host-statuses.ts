@@ -26,28 +26,32 @@ export type RelayedWslHostStatusStore = {
   machineConnected: (pairedEnvironmentId: string) => boolean
 }
 
-/** Reads every awake loadable listed host's status; a host no longer listed loses its entry. A failed read
- *  keeps the last answer, since its machine's listing already says whether the host is reachable. */
+/** Reads every awake loadable listed host's status; a host no longer listed loses its entry. A
+ *  failed read keeps the last answer, since its machine's listing already says whether the host is
+ *  reachable. Resolves to the hosts that answered: the ones an automatic catalog load may read. */
 export async function syncRelayedWslHostStatuses(
   views: readonly RelayedWslHostView[],
   store: RelayedWslHostStatusStore,
   readStatus: (environmentId: string) => Promise<RuntimeStatus | null> = readRelayedStatus
-): Promise<void> {
+): Promise<ReadonlySet<string>> {
   const listed = new Set(views.map((view) => view.environmentId))
   for (const id of store.statusIds()) {
     if (parseRelayedWslHostEnvironmentId(id) && !listed.has(id)) {
       store.clear(id)
     }
   }
+  const answered = new Set<string>()
   // An idle-stopped host keeps its last status: its machine would wake it for this read (E9).
   await Promise.all(
     followableRelayedWslHostIds(views).map(async (environmentId) => {
       const status = await readStatus(environmentId).catch(() => null)
       if (status) {
+        answered.add(environmentId)
         store.publish(environmentId, status)
       }
     })
   )
+  return answered
 }
 
 type StatusState = Pick<
