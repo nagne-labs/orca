@@ -1,0 +1,68 @@
+name: zz spike v20 proof (throwaway)
+
+on:
+  push:
+    branches: [spike-v20-proof]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  v20:
+    name: v20 decrypt on a copied profile
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: edge
+            exe: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+            userdata: 'C:\Users\runneradmin\AppData\Local\Microsoft\Edge\User Data'
+            install: ''
+          - label: chrome
+            exe: 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+            userdata: 'C:\Users\runneradmin\AppData\Local\Google\Chrome\User Data'
+            install: 'choco install googlechrome -y --no-progress --ignore-checksums'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Install browser (if needed)
+        if: matrix.install != ''
+        shell: pwsh
+        run: ${{ matrix.install }}
+      - name: Confirm elevation service is registered (app-bound encryption needs it)
+        shell: pwsh
+        run: |
+          Get-Service | Where-Object { $_.Name -match 'ElevationService' } | Format-Table -Auto | Out-String | Write-Host
+      - name: Prepare CDP client
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force scratch-spike | Out-Null
+          cd scratch-spike
+          npm init -y | Out-Null
+          npm install --no-save chrome-remote-interface@0.33.3
+          Copy-Item ../scripts-spike/v20-probe.mjs ./v20-probe.mjs
+      - name: Seed v20 on default profile, copy, read back from the copy
+        shell: pwsh
+        run: |
+          cd scratch-spike
+          node --experimental-sqlite v20-probe.mjs "${{ matrix.exe }}" "${{ matrix.label }}" "${{ matrix.userdata }}"
+      - name: Windows Defender detections during the run
+        if: always()
+        shell: pwsh
+        run: |
+          Write-Host '--- Get-MpThreatDetection ---'
+          try { Get-MpThreatDetection | Select-Object -Last 20 | Format-List | Out-String | Write-Host } catch { Write-Host "none / $_" }
+          Write-Host '--- Defender Operational threats (last 20m, excluding config/intelligence noise) ---'
+          try {
+            Get-WinEvent -FilterHashtable @{ LogName='Microsoft-Windows-Windows Defender/Operational'; StartTime=(Get-Date).AddMinutes(-20) } -ErrorAction Stop |
+              Where-Object { $_.Id -in 1006,1007,1008,1015,1116,1117,1118,1119 } |
+              Select-Object TimeCreated, Id, Message | Format-List | Out-String | Write-Host
+            Write-Host '(no lines above = no detection/quarantine events)'
+          } catch { Write-Host "no Defender events / $_" }
