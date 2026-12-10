@@ -143,7 +143,7 @@ export function useHostWorktreeCatalog(args: {
     subscribed && relays && announcesHosts ? client : null,
     hostCapabilities
   )
-  useRetryTooLargeServers(subscribed ? client : null, hostCapabilities)
+  useRetryTooLargeServers(subscribed ? client : null, hostId, hostCapabilities)
   const servers = useHostQuery(
     hostServerWorkspacesQuery,
     host,
