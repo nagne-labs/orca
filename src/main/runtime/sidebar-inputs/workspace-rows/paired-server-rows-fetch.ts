@@ -32,10 +32,7 @@ export async function fetchPairedServerEntry(
   entry.catalogStale = false
   const [fetched, catalog] = await Promise.all([
     // An unreachable server keeps its last rows.
-    fetchServerWorktreeRows(
-      entry.environmentId,
-      reads.forServer(entry.environmentId, entry.identity.runtimeId, call)
-    ),
+    fetchServerWorktreeRows(entry.environmentId, reads.forServer(entry.environmentId, call)),
     readCatalog
       ? fetchPairedServerCatalog(entry.environmentId, call, entry.catalog).catch(() => null)
       : null

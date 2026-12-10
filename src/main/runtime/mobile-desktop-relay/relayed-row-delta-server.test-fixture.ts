@@ -15,6 +15,7 @@ import { OnDemandServerWorktreeRows } from './on-demand-server-worktree-rows'
 type Row = Record<string, unknown>
 type WatchCallbacks = Parameters<MobileDesktopRelayHosts['watchChanges']>[2]
 type Params = { afterSnapshotId?: string | null; acceptRowDelta?: true }
+type Asked = Params & { params?: Params }
 
 const ENVIRONMENT = { id: 'env-1', name: 'Build box', pairingRevision: 1, runtimeId: 'rt-1' }
 
@@ -69,30 +70,28 @@ export function relayedServer(options: {
   let failing = false
   let release: (() => void) | null = null
   let gate: Promise<void> | null = null
-  const call = vi.fn(
-    async (_host: unknown, method: string, asked: Params & { params?: Params }) => {
-      // The desktop reads rows through rpc.callInParts; a reply this small answers in one.
-      const params = method === 'rpc.callInParts' ? (asked.params ?? {}) : asked
-      if (gate) {
-        await gate
-      }
-      if (failing) {
-        throw new Error('server unreachable')
-      }
-      let result = answer(params)
-      if (tamper && 'rowsFromBase' in result) {
-        result = tamper(result)
-        tamper = null
-      }
-      const literalRows = Array.isArray(result.worktrees)
-        ? result.worktrees.length
-        : Array.isArray(result.rowsFromBase)
-          ? result.rowsFromBase.filter((entry) => typeof entry !== 'number').length
-          : 0
-      sent.push({ params, literalRows })
-      return { id: 'call', ok: true as const, result, _meta: { runtimeId: 'rt-1' } }
+  const call = vi.fn(async (_host: unknown, method: string, asked: Asked) => {
+    // The desktop reads rows through rpc.callInParts; a reply this small answers in one.
+    const params = method === 'rpc.callInParts' ? (asked.params ?? {}) : asked
+    if (gate) {
+      await gate
     }
-  )
+    if (failing) {
+      throw new Error('server unreachable')
+    }
+    let result = answer(params)
+    if (tamper && 'rowsFromBase' in result) {
+      result = tamper(result)
+      tamper = null
+    }
+    const literalRows = Array.isArray(result.worktrees)
+      ? result.worktrees.length
+      : Array.isArray(result.rowsFromBase)
+        ? result.rowsFromBase.filter((entry) => typeof entry !== 'number').length
+        : 0
+    sent.push({ params, literalRows })
+    return { id: 'call', ok: true as const, result, _meta: { runtimeId: 'rt-1' } }
+  })
   let environments = [ENVIRONMENT]
   const listing = (): MobileDesktopRelayListing => ({
     environments,
@@ -124,7 +123,8 @@ export function relayedServer(options: {
       watches.push(callbacks)
       return { close: () => {}, current: () => true }
     },
-    onStatusChanged: () => () => {}
+    onStatusChanged: () => () => {},
+    onEnvironmentRetired: () => () => {}
   } as unknown as MobileDesktopRelayHosts
   const serverRows = new OnDemandServerWorktreeRows(hosts)
   const catalog = new MobileRelayHostCatalog({

@@ -28,7 +28,7 @@ export const FALLBACK_REFRESH_MS = 30_000
 export class PairedServerRowsProducer implements ServerWorktreeRows {
   private readonly servers = new Map<string, ServerEntry>()
   private hosts: MobileDesktopRelayHosts | null = null
-  private readonly reads = new ServerReadsInParts()
+  readonly reads = new ServerReadsInParts()
   private attachment: object | null = null
   private sourceGeneration = 0
   private detachHosts: (() => void) | null = null
@@ -252,10 +252,6 @@ export class PairedServerRowsProducer implements ServerWorktreeRows {
   rows(environmentId: string, fence: string): readonly MobileRelayServerWorktreeRow[] | null {
     const entry = this.servers.get(environmentId)
     return entry && entry.fence === fence ? entry.rows : null
-  }
-
-  readDeferred(environmentId: string): boolean {
-    return this.reads.deferred(environmentId)
   }
 
   sentAt(environmentId: string, fence: string): number | null {

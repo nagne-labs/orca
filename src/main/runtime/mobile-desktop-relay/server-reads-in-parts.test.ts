@@ -15,14 +15,22 @@ import type { RpcRequest } from '../rpc/core'
 import { errorResponse, successResponse } from '../rpc/responses/rpc-response'
 import { limitRuntimeRpcReplySize } from '../rpc/server/runtime-rpc-reply-size-limit'
 import { RuntimeRpcStagedReplies } from '../rpc/server/runtime-rpc-staged-replies'
-import type { ServerWorktreeRows } from './mobile-relay-host-catalog'
+import { RUNTIME_PROTOCOL_VERSION } from '../../../shared/remote-runtime/protocol/protocol-version'
+import { WORKTREE_ROWS_CHANGED_EVENT_RUNTIME_CAPABILITY } from '../../../shared/remote-runtime/protocol/worktree-runtime-capabilities'
+import type {
+  MobileDesktopRelayCallOptions,
+  MobileDesktopRelayHosts
+} from './mobile-desktop-relay-hosts'
+import { MobileRelayHostCatalog, type ServerWorktreeRows } from './mobile-relay-host-catalog'
+import { OnDemandServerWorktreeRows } from './on-demand-server-worktree-rows'
 import type { DescribedRelayHost } from './mobile-relay-host-descriptions'
-import { RelayHostRowsAnnouncer } from './mobile-relay-host-rows-announcer'
-import { refreshRelayedRows } from './mobile-relay-host-rows-refresh'
+import type { RelayHostRowsAnnouncer } from './mobile-relay-host-rows-announcer'
+import { refreshRelayedRows } from './mobile-relay-host-rows-reads'
 import { ServerReadsInParts, type ServerCall } from './server-reads-in-parts'
 import { fetchServerWorktreeRows } from './server-worktree-fetch'
 
 const META = { runtimeId: 'rt-1' }
+type WatchCallbacks = Parameters<MobileDesktopRelayHosts['watchChanges']>[2]
 
 // Shaped like measured real rows: about 3.6 KB and 234 JSON tokens each.
 function workspaceRow(index: number): Record<string, unknown> {
@@ -156,10 +164,7 @@ describe('ServerReadsInParts', () => {
 
     expect(await fetchServerWorktreeRows('env-1', plain)).toBeNull()
     const reads = new ServerReadsInParts()
-    const fetched = await fetchServerWorktreeRows(
-      'env-1',
-      reads.forServer('env-1', 'rt-1', server.call)
-    )
+    const fetched = await fetchServerWorktreeRows('env-1', reads.forServer('env-1', server.call))
 
     expect(fetched?.rows).toHaveLength(1_500)
     expect(fetched?.rows[1_499]).toEqual({ ...WORKTREES[1_499], hostId: 'runtime:env-1' })
@@ -179,7 +184,7 @@ describe('ServerReadsInParts', () => {
         return server.call(method, params, options)
       }
       const reads = new ServerReadsInParts()
-      const reader = reads.forServer('env-1', 'rt-1', slowCall)
+      const reader = reads.forServer('env-1', slowCall)
       let completedAt = 0
       const reading = reader('worktree.ps', {}).then((reply) => {
         completedAt = performance.now()
@@ -203,41 +208,49 @@ describe('ServerReadsInParts', () => {
     }
   )
 
-  it('answers ten reads after a refusal with one server call, backing off 60 s doubling, reset by success', async () => {
+  it('answers ten reads after a refusal with one server call for 60 s, give or take 20%, and never as a floor', async () => {
     vi.spyOn(Math, 'random').mockReturnValue(0)
     const call = vi.fn<ServerCall>(async () => failure('reply_too_large'))
     const reads = new ServerReadsInParts()
-    const reader = reads.forServer('env-1', 'rt-1', call)
+    const reader = reads.forServer('env-1', call)
 
     for (let index = 0; index < 11; index++) {
       expect((await reader('worktree.ps', {})).ok).toBe(false)
     }
     expect(call).toHaveBeenCalledTimes(1)
     expect(reads.refused('env-1')).toBe(true)
+    expect(reads.deferred('env-1')).toBe(false)
     await vi.advanceTimersByTimeAsync(48_000)
     await reader('worktree.ps', {})
     expect(call).toHaveBeenCalledTimes(2)
-    await vi.advanceTimersByTimeAsync(95_000)
-    expect(reads.refused('env-1')).toBe(true)
-    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.advanceTimersByTimeAsync(48_000)
     call.mockResolvedValueOnce(OK)
     expect((await reader('worktree.ps', {})).ok).toBe(true)
-    await reader('worktree.ps', {})
-    await vi.advanceTimersByTimeAsync(48_000)
     expect(reads.refused('env-1')).toBe(false)
   })
 
-  it('keeps a refusal through a null or same runtimeId and starts over for another runtime', async () => {
-    const call = vi.fn<ServerCall>(async () => failure('reply_too_large'))
-    const reads = new ServerReadsInParts()
-    await reads.forServer('env-1', 'rt-1', call)('worktree.ps', {})
+  it('reads a restarted server through the wrapper again, though the listing names no runtime', async () => {
+    let runtimeId = 'rt-1'
+    const call = vi.fn<ServerCall>(async (method) =>
+      method === 'rpc.callInParts'
+        ? failure('method_not_found', 'Unknown method: rpc.callInParts')
+        : { ...OK, _meta: { runtimeId } }
+    )
+    const reader = new ServerReadsInParts().forServer('env-1', call)
 
-    await reads.forServer('env-1', null, call)('worktree.ps', {})
-    await reads.forServer('env-1', 'rt-1', call)('worktree.ps', {})
-    expect(call).toHaveBeenCalledTimes(1)
-    call.mockResolvedValueOnce({ ...OK, _meta: { runtimeId: 'rt-2' } })
-    expect((await reads.forServer('env-1', 'rt-2', call)('worktree.ps', {})).ok).toBe(true)
-    expect(reads.refused('env-1')).toBe(false)
+    await reader('worktree.ps', {})
+    await reader('worktree.ps', {})
+    runtimeId = 'rt-2'
+    await reader('worktree.ps', {})
+    await reader('worktree.ps', {})
+    expect(call.mock.calls.map(([method]) => method)).toEqual([
+      'rpc.callInParts',
+      'worktree.ps',
+      'worktree.ps',
+      'worktree.ps',
+      'rpc.callInParts',
+      'worktree.ps'
+    ])
   })
 
   it.each([
@@ -250,7 +263,7 @@ describe('ServerReadsInParts', () => {
         method === 'rpc.callInParts' ? failure(code, message) : OK
       )
       const reads = new ServerReadsInParts()
-      const reader = reads.forServer('env-1', null, call, 5_000)
+      const reader = reads.forServer('env-1', call, 5_000)
 
       expect(await reader('worktree.ps', { limit: 1 })).toEqual(OK)
       expect(await reader('worktree.ps', { limit: 1 })).toEqual(OK)
@@ -269,7 +282,7 @@ describe('ServerReadsInParts', () => {
     )
     const reads = new ServerReadsInParts()
 
-    expect((await reads.forServer('env-1', null, call)('worktree.ps', {})).ok).toBe(false)
+    expect((await reads.forServer('env-1', call)('worktree.ps', {})).ok).toBe(false)
     expect(call).toHaveBeenCalledTimes(1)
   })
 
@@ -287,7 +300,7 @@ describe('ServerReadsInParts', () => {
       )
     }
     const reads = new ServerReadsInParts()
-    const reading = reads.forServer('env-1', 'rt-1', stalling)('worktree.ps', {})
+    const reading = reads.forServer('env-1', stalling)('worktree.ps', {})
     await vi.advanceTimersByTimeAsync(150_000)
 
     expect(await reading).toMatchObject({ ok: false, error: { code: 'reply_too_large' } })
@@ -295,20 +308,42 @@ describe('ServerReadsInParts', () => {
     expect(reads.refused('env-1')).toBe(true)
   })
 
-  it('spaces a retry after a failure before the handle only for a server that answered in parts', async () => {
+  it('spaces a retry after a failure before the handle by one part, or by the parts of the last read', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.999)
     const reads = new ServerReadsInParts()
     const failing = vi.fn<ServerCall>(async () => {
-      throw new Error('socket closed')
+      throw new Error('timed out')
     })
-    await expect(reads.forServer('env-1', 'rt-1', failing)('worktree.ps', {})).rejects.toThrow()
+    await expect(reads.forServer('env-1', failing)('worktree.ps', {})).rejects.toThrow()
+    expect(reads.deferred('env-1')).toBe(true)
+    await vi.advanceTimersByTimeAsync(2_400)
     expect(reads.deferred('env-1')).toBe(false)
 
     const server = stagingServer(new RuntimeRpcStagedReplies(() => 'rt-1'))
-    await reads.forServer('env-2', 'rt-1', server.call)('worktree.ps', {})
+    await reads.forServer('env-2', server.call)('worktree.ps', {})
     await vi.advanceTimersByTimeAsync(20_000)
-    expect(reads.deferred('env-2')).toBe(false)
-    await expect(reads.forServer('env-2', 'rt-1', failing)('worktree.ps', {})).rejects.toThrow()
+    await expect(reads.forServer('env-2', failing)('worktree.ps', {})).rejects.toThrow()
+    await vi.advanceTimersByTimeAsync(2_400 * (PARTS - 1))
     expect(reads.deferred('env-2')).toBe(true)
+  })
+
+  it('ends a floor wait when the server is forgotten, and sends it nothing more', async () => {
+    const server = stagingServer(new RuntimeRpcStagedReplies(() => 'rt-1'))
+    const reads = new ServerReadsInParts()
+    const reader = reads.forServer('env-1', server.call)
+    await reader('worktree.ps', {})
+    const sent = server.methods.length
+    let floored = false
+    void reader.floor().then(() => {
+      floored = true
+    })
+
+    reads.forgetAllBut(new Set())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(floored).toBe(true)
+    expect(reads.deferred('env-1')).toBe(false)
+    await expect(reader('worktree.ps', {})).rejects.toThrow()
+    expect(server.methods).toHaveLength(sent)
   })
 
   it('serves three desktops and a phone from one staging total; a full total refuses only the reader it fills', async () => {
@@ -330,7 +365,7 @@ describe('ServerReadsInParts', () => {
     )
     const rows = await Promise.all(
       desktops.map(({ server, reads }) =>
-        fetchServerWorktreeRows('env-1', reads.forServer('env-1', 'rt-1', server.call))
+        fetchServerWorktreeRows('env-1', reads.forServer('env-1', server.call))
       )
     )
     expect(rows.map((fetched) => fetched?.rows.length)).toEqual([1_500, 1_500, 1_500])
@@ -339,7 +374,7 @@ describe('ServerReadsInParts', () => {
     const filler = staged.stage('filler', 'x', RUNTIME_RPC_MAX_STAGED_REPLY_BYTES)!
     staged.stage('filler-2', 'x', RUNTIME_RPC_MAX_STAGED_REPLY_BYTES)
     const fourth = { server: stagingServer(staged, 'desktop-4'), reads: new ServerReadsInParts() }
-    const reader = fourth.reads.forServer('env-1', 'rt-1', fourth.server.call)
+    const reader = fourth.reads.forServer('env-1', fourth.server.call)
     expect(await fetchServerWorktreeRows('env-1', reader)).toBeNull()
     expect(fourth.reads.refused('env-1')).toBe(true)
     staged.read('filler', filler.replyId, 0)
@@ -347,7 +382,7 @@ describe('ServerReadsInParts', () => {
     const first = desktops[0]!
     const again = await fetchServerWorktreeRows(
       'env-1',
-      first.reads.forServer('env-1', 'rt-1', first.server.call)
+      first.reads.forServer('env-1', first.server.call)
     )
     expect(again?.rows).toHaveLength(1_500)
     expect(await fetchServerWorktreeRows('env-1', reader)).toBeNull()
@@ -367,7 +402,10 @@ describe('phone reads during a floor', () => {
     let deferred = true
     const refresh = vi.fn(() => new Promise<undefined>(() => {}))
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the refresh reads only these.
-    const serverRows = { refresh, readDeferred: () => deferred } as unknown as ServerWorktreeRows
+    const serverRows = {
+      refresh,
+      reads: { deferred: () => deferred }
+    } as unknown as ServerWorktreeRows
     const refreshed = vi.fn()
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the refresh reads only this.
     const announcer = { refreshed } as unknown as RelayHostRowsAnnouncer
@@ -376,40 +414,82 @@ describe('phone reads during a floor', () => {
       refreshRelayedRows({ serverRows }, announcer, host, 'exact')
     ).resolves.toBeUndefined()
     expect(refresh).toHaveBeenCalledTimes(1)
+    expect(refreshed).toHaveBeenCalledTimes(1)
     deferred = false
     const bounded = refreshRelayedRows({ serverRows }, announcer, host, 'exact')
     await vi.advanceTimersByTimeAsync(5_000)
     await bounded
-    expect(refreshed).toHaveBeenCalledTimes(1)
+    expect(refreshed).toHaveBeenCalledTimes(2)
   })
 
-  it('holds row notices to phones until the floor ends, then sends one', async () => {
-    let deferred = true
+  it('sends a notice heard during a floor once the read after it lands, and forgets the floor on retirement', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    const server = stagingServer(new RuntimeRpcStagedReplies(() => 'rt-1'))
     let rowsChanged: () => void = () => {}
-    const changed = vi.fn()
-    const announcer = new RelayHostRowsAnnouncer(
-      {
-        watchChanges: (_host, _expected, callbacks) => {
-          rowsChanged = () => callbacks.onRowsChanged?.()
-          return { close: () => {}, current: () => true }
-        },
-        onStatusChanged: () => () => {},
-        describe: async () => [host],
-        readDeferred: () => deferred
-      },
-      changed
-    )
-    announcer.hold(host, { connectionId: 'phone-1', onClose: () => {} })
-    await vi.advanceTimersByTimeAsync(0)
-
-    for (let index = 0; index < 10; index++) {
-      rowsChanged()
-      await vi.advanceTimersByTimeAsync(3_000)
+    let retire: (environmentId: string) => void = () => {}
+    const status = {
+      capabilities: [WORKTREE_ROWS_CHANGED_EVENT_RUNTIME_CAPABILITY],
+      runtimeProtocolVersion: RUNTIME_PROTOCOL_VERSION,
+      minCompatibleRuntimeClientVersion: RUNTIME_PROTOCOL_VERSION
     }
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the catalog and rows read only these.
+    const hosts = {
+      list: () => ({
+        environments: [{ id: 'env-1', name: 'Box', pairingRevision: 1, runtimeId: null }],
+        statusByEnvironmentId: new Map([['env-1', { status, checkedAt: 1 }]]),
+        sshTargetLabels: new Map(),
+        sshConnectionStates: new Map()
+      }),
+      call: (
+        _host: unknown,
+        method: string,
+        params: unknown,
+        options?: MobileDesktopRelayCallOptions
+      ) => server.call(method, params, options),
+      watchChanges: (_host: unknown, _expected: unknown, callbacks: WatchCallbacks) => {
+        rowsChanged = () => callbacks.onRowsChanged?.()
+        return { close: () => {}, current: () => true }
+      },
+      onStatusChanged: () => () => {},
+      onEnvironmentRetired: (listener: (environmentId: string) => void) => {
+        retire = listener
+        return () => {}
+      }
+    } as unknown as MobileDesktopRelayHosts
+    const serverRows = new OnDemandServerWorktreeRows(hosts)
+    const catalog = new MobileRelayHostCatalog({
+      hosts,
+      serverRows,
+      hostLabelOverrides: () => new Map(),
+      getWorkspaceSession: () => null
+    })
+    const changed = vi.fn()
+    catalog.publishRowChanges(changed)
+    const reading = catalog.worktrees('runtime:env-1', {
+      connectionId: 'phone-1',
+      onClose: () => {}
+    })
+    await vi.advanceTimersByTimeAsync(10)
+    expect((await reading).worktrees).toHaveLength(1_500)
+    const floorMs = 2_000 * PARTS * 0.8
+    const wrapped = () => server.methods.filter((method) => method === 'rpc.callInParts').length
+
+    rowsChanged()
+    await vi.advanceTimersByTimeAsync(floorMs - 1_000)
     expect(changed).not.toHaveBeenCalled()
-    deferred = false
-    await vi.advanceTimersByTimeAsync(3_000)
+    expect(wrapped()).toBe(1)
+    await vi.advanceTimersByTimeAsync(1_000)
     expect(changed).toHaveBeenCalledTimes(1)
-    announcer.dispose()
+    expect(wrapped()).toBe(2)
+    rowsChanged()
+    await vi.advanceTimersByTimeAsync(floorMs - 1_000)
+    expect(changed).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(changed).toHaveBeenCalledTimes(2)
+    expect(wrapped()).toBe(3)
+
+    expect(serverRows.reads.deferred('env-1')).toBe(true)
+    retire('env-1')
+    expect(serverRows.reads.deferred('env-1')).toBe(false)
   })
 })

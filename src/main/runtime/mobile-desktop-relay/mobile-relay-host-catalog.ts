@@ -15,7 +15,8 @@ import { coarsenRelayedWorktreePsRows } from '../rpc/workspace-client-views/work
 import type { WorkspaceSessionState } from '../../../shared/workspace-session/workspace-session-state-types'
 import { getWorkspaceSessionTabActivityIds } from '../../../shared/workspace-session/workspace-session-tab-activity'
 import { worktreeIdentityKey } from '../../../shared/worktree/id'
-import { refreshRelayedRows } from './mobile-relay-host-rows-refresh'
+import { announceRowChanges, refreshRelayedRows } from './mobile-relay-host-rows-reads'
+import type { ServerReadsInParts } from './server-reads-in-parts'
 import { normalizePairedServerRow } from '../../../shared/sidebar-list/feed-facts/paired-server-rows'
 import type {
   MobileDesktopRelayHosts,
@@ -28,11 +29,7 @@ import {
   toMobileRelayHost,
   type DescribedRelayHost
 } from './mobile-relay-host-descriptions'
-import {
-  RelayHostRowsAnnouncer,
-  relayHostRowsSources,
-  type RelayPhoneReader
-} from './mobile-relay-host-rows-announcer'
+import type { RelayHostRowsAnnouncer, RelayPhoneReader } from './mobile-relay-host-rows-announcer'
 import {
   RelayHostListAnnouncer,
   type RelayHostListAnnouncerSources
@@ -72,8 +69,8 @@ export type ServerWorktreeRows = {
   ) => readonly MobileRelayServerWorktreeRow[] | null
   /** When the fetch behind rows() was sent (performance.now()); null when rows() is. */
   sentAt: (environmentId: string, fence: string, mode?: ServerRowsMode) => number | null
-  /** A read now would wait out its floor or be refused, so the rows held are the answer. */
-  readDeferred?: (environmentId: string) => boolean
+  /** Floors and refusals of row reads in parts; absent where rows are never read in parts. */
+  readonly reads?: ServerReadsInParts
 }
 
 /** A paired server's workspace as the plugin host's active-workspace context needs it. */
@@ -236,9 +233,9 @@ export class MobileRelayHostCatalog {
 
   /** Calls `changed` when a server a connected phone read has new agent rows, so phones need not poll them. */
   publishRowChanges(changed: (hostId: `runtime:${string}`) => void): () => void {
-    const announcer = new RelayHostRowsAnnouncer(relayHostRowsSources(this.options), changed)
+    const { announcer, dispose } = announceRowChanges(this.options, changed)
     this.rowsAnnouncer = announcer
-    return () => announcer.dispose()
+    return dispose
   }
 
   /** Releases all server row watches held by a phone connection that navigated away from row views. */

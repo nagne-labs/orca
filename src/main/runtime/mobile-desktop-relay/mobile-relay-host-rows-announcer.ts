@@ -12,7 +12,6 @@ import {
   relayHostFence,
   type DescribedRelayHost
 } from './mobile-relay-host-descriptions'
-import type { ServerWorktreeRows } from './mobile-relay-host-catalog'
 
 // The server's own worktreeRowsChanged windows, so a busy agent costs the phone no more than one here would.
 const ROWS_FLUSH_MS = 500
@@ -34,22 +33,23 @@ export type RelayHostRowsSources = Pick<
 > & {
   /** The servers as the desktop describes them now. */
   describe: () => Promise<DescribedRelayHost[]>
-  /** A server whose next read waits out a floor: phones told now would only re-read held rows. */
-  readDeferred?: (environmentId: string) => boolean
+  /** Decides when a coalesced notice reaches phones; absent, at once. */
+  noticeGate?: RowNoticeGate
 }
 
-export function relayHostRowsSources({
-  hosts,
-  serverRows
-}: {
-  hosts: MobileDesktopRelayHosts
-  serverRows: Pick<ServerWorktreeRows, 'readDeferred'>
-}): RelayHostRowsSources {
+/** `again` re-queues a notice heard while an earlier one was held. */
+export type RowNoticeGate = (
+  environmentId: string,
+  exact: boolean,
+  announce: () => void,
+  again: () => void
+) => void
+
+export function relayHostRowsSources(hosts: MobileDesktopRelayHosts): RelayHostRowsSources {
   return {
     watchChanges: (host, expected, callbacks) => hosts.watchChanges(host, expected, callbacks),
     onStatusChanged: (listener) => hosts.onStatusChanged(listener),
-    describe: () => describeRelayHosts(hosts),
-    readDeferred: (environmentId) => serverRows.readDeferred?.(environmentId) === true
+    describe: () => describeRelayHosts(hosts)
   }
 }
 
@@ -98,12 +98,15 @@ export class RelayHostRowsAnnouncer {
         if (!server) {
           return
         }
-        if (this.sources.readDeferred?.(environmentId)) {
-          this.coalescer.schedule(environmentId)
-          return
+        const announce = (): void => {
+          if (this.servers.get(environmentId) === server) {
+            changed(toRuntimeExecutionHostId(environmentId))
+            this.armUnacknowledgedRelease(environmentId, server)
+          }
         }
-        changed(toRuntimeExecutionHostId(environmentId))
-        this.armUnacknowledgedRelease(environmentId, server)
+        const again = (): void => this.coalescer.schedule(environmentId)
+        const gate = this.sources.noticeGate ?? ((_id, _exact, now) => now())
+        gate(environmentId, server.plainReaders.size > 0, announce, again)
       },
       { flushMs: ROWS_FLUSH_MS, maxWaitMs: ROWS_MAX_WAIT_MS }
     )

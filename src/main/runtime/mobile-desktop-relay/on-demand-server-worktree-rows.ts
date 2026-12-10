@@ -41,7 +41,7 @@ export class OnDemandServerWorktreeRows implements ServerWorktreeRows {
   // Identity-scoped fetches prevent re-pairing from joining old-server work.
   private readonly refreshing = new Map<string, Promise<MobileDesktopRelayListing | undefined>>()
 
-  private readonly reads = new ServerReadsInParts()
+  readonly reads = new ServerReadsInParts()
 
   constructor(private readonly hosts: MobileDesktopRelayHosts) {}
 
@@ -53,10 +53,10 @@ export class OnDemandServerWorktreeRows implements ServerWorktreeRows {
       for (const environmentId of cached.keys()) {
         if (!configured.has(environmentId)) {
           cached.delete(environmentId)
-          this.reads.forget(environmentId)
         }
       }
     }
+    this.reads.forgetAllBut(configured)
   }
 
   async refresh(
@@ -87,10 +87,6 @@ export class OnDemandServerWorktreeRows implements ServerWorktreeRows {
     return cached && cached.fence === fence ? cached.rows : null
   }
 
-  readDeferred(environmentId: string): boolean {
-    return this.reads.deferred(environmentId)
-  }
-
   sentAt(environmentId: string, fence: string, mode: ServerRowsMode = 'exact'): number | null {
     const cached = this.slots[mode].get(environmentId)
     return cached && cached.fence === fence ? cached.sentAt : null
@@ -107,7 +103,6 @@ export class OnDemandServerWorktreeRows implements ServerWorktreeRows {
     try {
       const call = this.reads.forServer(
         host.environmentId,
-        host.identity.runtimeId,
         (method, params, options) =>
           this.hosts.call(host, method, params, {
             // Bound the transport too, so the next poll cannot join an indefinitely hung call.

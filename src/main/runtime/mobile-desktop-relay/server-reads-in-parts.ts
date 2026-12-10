@@ -21,7 +21,6 @@ const FLOOR_MS_PER_PART = 2_000
 // One deadline for all parts: 32M chars arrive in time above about 2 Mbit/s.
 const PARTS_DEADLINE_MS = 120_000
 const REFUSAL_BACKOFF_MS = 60_000
-const MAX_REFUSAL_BACKOFF_MS = 10 * 60_000
 // The phone's cap on a joined reply, so the desktop keeps no rows it could not hand on.
 const MAX_JOINED_CHARS = 32 * 1024 * 1024
 // One frame's token density, applied to the joined reply.
@@ -51,8 +50,9 @@ type ServerReads = {
   floorAt: number
   refusal: RuntimeRpcFailure | null
   refusedUntil: number
-  refusals: number
   queue: Promise<unknown>
+  // Aborted when the server is forgotten: a floor wait ends and no read is sent.
+  retired: AbortController
 }
 
 function jittered(ms: number): number {
@@ -69,33 +69,35 @@ export class ServerReadsInParts {
   private readonly servers = new Map<string, ServerReads>()
 
   /** `timeoutMs` is the caller's: it bounds the wrapper call and any plain resend together. */
-  forServer(
-    environmentId: string,
-    runtimeId: string | null,
-    call: ServerCall,
-    timeoutMs?: number
-  ): ServerRowReader {
+  forServer(environmentId: string, call: ServerCall, timeoutMs?: number): ServerRowReader {
+    const server = this.serverFor(environmentId)
     const read = (method: 'worktree.ps', params: unknown) => {
-      const server = this.serverFor(environmentId, runtimeId)
       const reply = server.queue.then(() => this.read(server, call, method, params, timeoutMs))
       server.queue = reply.catch(() => undefined)
       return reply
     }
     // Not cut short by any caller: the read sent after it is the trailing read for changes heard meanwhile.
     const floor = async () => {
-      const wait = this.serverFor(environmentId, runtimeId).floorAt - performance.now()
-      if (wait > 0) {
-        await new Promise((resolve) => setTimeout(resolve, wait).unref?.())
+      const wait = server.floorAt - performance.now()
+      const { signal } = server.retired
+      if (wait > 0 && !signal.aborted) {
+        await new Promise<void>((resolve) => {
+          const done = (): void => {
+            clearTimeout(timer)
+            signal.removeEventListener('abort', done)
+            resolve()
+          }
+          const timer = setTimeout(done, wait)
+          signal.addEventListener('abort', done)
+        })
       }
     }
     return Object.assign(read, { floor })
   }
 
-  /** A read now would wait out its floor or be refused, so the rows held are the answer. */
+  /** A read now would wait out its floor, so the rows held are the answer. */
   deferred(environmentId: string): boolean {
-    const server = this.servers.get(environmentId)
-    const now = performance.now()
-    return server !== undefined && (server.floorAt > now || server.refusedUntil > now)
+    return (this.servers.get(environmentId)?.floorAt ?? 0) > performance.now()
   }
 
   refused(environmentId: string): boolean {
@@ -103,23 +105,32 @@ export class ServerReadsInParts {
   }
 
   forget(environmentId: string): void {
+    this.servers.get(environmentId)?.retired.abort()
     this.servers.delete(environmentId)
   }
 
-  private serverFor(environmentId: string, runtimeId: string | null): ServerReads {
+  forgetAllBut(kept: ReadonlySet<string>): void {
+    for (const environmentId of this.servers.keys()) {
+      if (!kept.has(environmentId)) {
+        this.forget(environmentId)
+      }
+    }
+  }
+
+  private serverFor(environmentId: string): ServerReads {
     const held = this.servers.get(environmentId)
-    if (held && !(runtimeId && held.runtimeId && runtimeId !== held.runtimeId)) {
+    if (held) {
       return held
     }
     const server: ServerReads = {
-      runtimeId,
+      runtimeId: null,
       plainOnly: false,
       parts: 0,
       floorAt: 0,
       refusal: null,
       refusedUntil: 0,
-      refusals: 0,
-      queue: Promise.resolve()
+      queue: Promise.resolve(),
+      retired: new AbortController()
     }
     this.servers.set(environmentId, server)
     return server
@@ -132,6 +143,9 @@ export class ServerReadsInParts {
     params: unknown,
     timeoutMs: number | undefined
   ): Promise<RuntimeRpcResponse<unknown>> {
+    if (server.retired.signal.aborted) {
+      throw new Error('The server was removed.')
+    }
     if (server.refusal && server.refusedUntil > performance.now()) {
       return server.refusal
     }
@@ -143,15 +157,10 @@ export class ServerReadsInParts {
     try {
       first = await call(RUNTIME_RPC_CALL_IN_PARTS_METHOD, { method, params })
     } catch (error) {
-      this.floorIfLarge(server)
+      // It may have staged a large reply before the caller gave up: wait at least one part.
+      this.setFloor(server, Math.max(server.parts, 1))
       throw error
     }
-    // The listing's runtimeId can be null; a reply naming another runtime is a restart.
-    const runtimeId = first._meta?.runtimeId ?? null
-    if (runtimeId && server.runtimeId && runtimeId !== server.runtimeId) {
-      Object.assign(server, { plainOnly: false, refusal: null, refusedUntil: 0, refusals: 0 })
-    }
-    server.runtimeId = runtimeId ?? server.runtimeId
     if (first.ok) {
       server.parts = 0
       return this.settle(server, first)
@@ -168,8 +177,8 @@ export class ServerReadsInParts {
       return this.settle(server, await call(method, params, left))
     }
     if (first.error.code !== RUNTIME_RPC_REPLY_IN_PARTS_CODE) {
-      if (first.error.code !== RUNTIME_RPC_REPLY_TOO_LARGE_CODE) {
-        this.floorIfLarge(server)
+      if (first.error.code !== RUNTIME_RPC_REPLY_TOO_LARGE_CODE && server.parts > 0) {
+        this.setFloor(server)
       }
       return this.settle(server, first)
     }
@@ -210,29 +219,25 @@ export class ServerReadsInParts {
     }
   }
 
-  // A failure before the handle spaces retries only for a server already known to answer in parts.
-  private floorIfLarge(server: ServerReads): void {
-    if (server.parts > 0) {
-      this.setFloor(server)
-    }
-  }
-
-  private setFloor(server: ServerReads): void {
-    server.floorAt = performance.now() + jittered(FLOOR_MS_PER_PART * server.parts)
+  private setFloor(server: ServerReads, parts = server.parts): void {
+    server.floorAt = performance.now() + jittered(FLOOR_MS_PER_PART * parts)
   }
 
   private settle(
     server: ServerReads,
     response: RuntimeRpcResponse<unknown>
   ): RuntimeRpcResponse<unknown> {
+    // A reply naming another runtime is a restart: probe the wrapper again and drop the refusal.
+    const runtimeId = response._meta?.runtimeId
+    if (runtimeId && server.runtimeId && runtimeId !== server.runtimeId) {
+      Object.assign(server, { plainOnly: false, refusal: null, refusedUntil: 0 })
+    }
+    server.runtimeId = runtimeId ?? server.runtimeId
     if (response.ok) {
       server.refusal = null
-      server.refusals = 0
     } else if (response.error.code === RUNTIME_RPC_REPLY_TOO_LARGE_CODE) {
-      server.refusals += 1
       server.refusal = response
-      const backoff = REFUSAL_BACKOFF_MS * 2 ** (server.refusals - 1)
-      server.refusedUntil = performance.now() + jittered(Math.min(backoff, MAX_REFUSAL_BACKOFF_MS))
+      server.refusedUntil = performance.now() + jittered(REFUSAL_BACKOFF_MS)
     }
     return response
   }
