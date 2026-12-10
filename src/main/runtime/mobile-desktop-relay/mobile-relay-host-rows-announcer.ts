@@ -12,6 +12,7 @@ import {
   relayHostFence,
   type DescribedRelayHost
 } from './mobile-relay-host-descriptions'
+import type { ServerWorktreeRows } from './mobile-relay-host-catalog'
 
 // The server's own worktreeRowsChanged windows, so a busy agent costs the phone no more than one here would.
 const ROWS_FLUSH_MS = 500
@@ -33,13 +34,22 @@ export type RelayHostRowsSources = Pick<
 > & {
   /** The servers as the desktop describes them now. */
   describe: () => Promise<DescribedRelayHost[]>
+  /** A server whose next read waits out a floor: phones told now would only re-read held rows. */
+  readDeferred?: (environmentId: string) => boolean
 }
 
-export function relayHostRowsSources(hosts: MobileDesktopRelayHosts): RelayHostRowsSources {
+export function relayHostRowsSources({
+  hosts,
+  serverRows
+}: {
+  hosts: MobileDesktopRelayHosts
+  serverRows: Pick<ServerWorktreeRows, 'readDeferred'>
+}): RelayHostRowsSources {
   return {
     watchChanges: (host, expected, callbacks) => hosts.watchChanges(host, expected, callbacks),
     onStatusChanged: (listener) => hosts.onStatusChanged(listener),
-    describe: () => describeRelayHosts(hosts)
+    describe: () => describeRelayHosts(hosts),
+    readDeferred: (environmentId) => serverRows.readDeferred?.(environmentId) === true
   }
 }
 
@@ -86,6 +96,10 @@ export class RelayHostRowsAnnouncer {
       (environmentId) => {
         const server = this.servers.get(environmentId)
         if (!server) {
+          return
+        }
+        if (this.sources.readDeferred?.(environmentId)) {
+          this.coalescer.schedule(environmentId)
           return
         }
         changed(toRuntimeExecutionHostId(environmentId))

@@ -1,0 +1,239 @@
+import { assertJsonTextStructureWithinLimits } from '../../../shared/json-stream/json-text-structure-limit'
+import { REMOTE_RUNTIME_JSON_STRUCTURE_LIMITS } from '../../../shared/remote-runtime/requests/remote-runtime-request-frames'
+import { readRuntimeRpcStagedReply } from '../../../shared/remote-runtime/requests/runtime-rpc-staged-reply-read'
+import type {
+  RuntimeRpcFailure,
+  RuntimeRpcResponse
+} from '../../../shared/remote-runtime/rpc/runtime-rpc-envelope'
+import {
+  RUNTIME_RPC_CALL_IN_PARTS_METHOD,
+  RUNTIME_RPC_READ_STAGED_REPLY_METHOD,
+  RUNTIME_RPC_REPLY_IN_PARTS_CODE,
+  RUNTIME_RPC_REPLY_TOO_LARGE_CODE,
+  RUNTIME_RPC_STAGED_REPLY_PART_CHARS,
+  RuntimeRpcStagedReplyHandleSchema,
+  type RuntimeRpcStagedReplyPart
+} from '../../../shared/remote-runtime/rpc/runtime-rpc-staged-reply'
+import type { MobileDesktopRelayCallOptions } from './mobile-desktop-relay-hosts'
+
+// After a reply read in parts, the server's next read waits 2 s per part (about 56 s at 7,500 rows).
+const FLOOR_MS_PER_PART = 2_000
+// One deadline for all parts: 32M chars arrive in time above about 2 Mbit/s.
+const PARTS_DEADLINE_MS = 120_000
+const REFUSAL_BACKOFF_MS = 60_000
+const MAX_REFUSAL_BACKOFF_MS = 10 * 60_000
+// The phone's cap on a joined reply, so the desktop keeps no rows it could not hand on.
+const MAX_JOINED_CHARS = 32 * 1024 * 1024
+// One frame's token density, applied to the joined reply.
+const JOINED_REPLY_LIMITS = {
+  structuralTokens: 16 * REMOTE_RUNTIME_JSON_STRUCTURE_LIMITS.structuralTokens,
+  nestingDepth: REMOTE_RUNTIME_JSON_STRUCTURE_LIMITS.nestingDepth
+}
+
+export type ServerCall = (
+  method: string,
+  params: unknown,
+  options?: MobileDesktopRelayCallOptions
+) => Promise<RuntimeRpcResponse<unknown>>
+
+/** One server's row reads; `floor` waits out the spacing after a large read. */
+export type ServerRowReader = ((
+  method: 'worktree.ps',
+  params: unknown
+) => Promise<RuntimeRpcResponse<unknown>>) & { floor: () => Promise<void> }
+
+type ServerReads = {
+  runtimeId: string | null
+  // The server predates rpc.callInParts: it is asked plainly until it restarts.
+  plainOnly: boolean
+  // Parts of its last reply read in parts; 0 once it answers in one reply.
+  parts: number
+  floorAt: number
+  refusal: RuntimeRpcFailure | null
+  refusedUntil: number
+  refusals: number
+  queue: Promise<unknown>
+}
+
+function jittered(ms: number): number {
+  return ms * (0.8 + Math.random() * 0.4)
+}
+
+function parseJoinedReply(text: string): unknown {
+  assertJsonTextStructureWithinLimits(text, JOINED_REPLY_LIMITS)
+  return JSON.parse(text)
+}
+
+/** Reads paired servers' rows through rpc.callInParts, one read per server at a time. */
+export class ServerReadsInParts {
+  private readonly servers = new Map<string, ServerReads>()
+
+  /** `timeoutMs` is the caller's: it bounds the wrapper call and any plain resend together. */
+  forServer(
+    environmentId: string,
+    runtimeId: string | null,
+    call: ServerCall,
+    timeoutMs?: number
+  ): ServerRowReader {
+    const read = (method: 'worktree.ps', params: unknown) => {
+      const server = this.serverFor(environmentId, runtimeId)
+      const reply = server.queue.then(() => this.read(server, call, method, params, timeoutMs))
+      server.queue = reply.catch(() => undefined)
+      return reply
+    }
+    // Not cut short by any caller: the read sent after it is the trailing read for changes heard meanwhile.
+    const floor = async () => {
+      const wait = this.serverFor(environmentId, runtimeId).floorAt - performance.now()
+      if (wait > 0) {
+        await new Promise((resolve) => setTimeout(resolve, wait).unref?.())
+      }
+    }
+    return Object.assign(read, { floor })
+  }
+
+  /** A read now would wait out its floor or be refused, so the rows held are the answer. */
+  deferred(environmentId: string): boolean {
+    const server = this.servers.get(environmentId)
+    const now = performance.now()
+    return server !== undefined && (server.floorAt > now || server.refusedUntil > now)
+  }
+
+  refused(environmentId: string): boolean {
+    return (this.servers.get(environmentId)?.refusedUntil ?? 0) > performance.now()
+  }
+
+  forget(environmentId: string): void {
+    this.servers.delete(environmentId)
+  }
+
+  private serverFor(environmentId: string, runtimeId: string | null): ServerReads {
+    const held = this.servers.get(environmentId)
+    if (held && !(runtimeId && held.runtimeId && runtimeId !== held.runtimeId)) {
+      return held
+    }
+    const server: ServerReads = {
+      runtimeId,
+      plainOnly: false,
+      parts: 0,
+      floorAt: 0,
+      refusal: null,
+      refusedUntil: 0,
+      refusals: 0,
+      queue: Promise.resolve()
+    }
+    this.servers.set(environmentId, server)
+    return server
+  }
+
+  private async read(
+    server: ServerReads,
+    call: ServerCall,
+    method: string,
+    params: unknown,
+    timeoutMs: number | undefined
+  ): Promise<RuntimeRpcResponse<unknown>> {
+    if (server.refusal && server.refusedUntil > performance.now()) {
+      return server.refusal
+    }
+    if (server.plainOnly) {
+      return this.settle(server, await call(method, params))
+    }
+    const callerDeadline = performance.now() + (timeoutMs ?? 0)
+    let first: RuntimeRpcResponse<unknown>
+    try {
+      first = await call(RUNTIME_RPC_CALL_IN_PARTS_METHOD, { method, params })
+    } catch (error) {
+      this.floorIfLarge(server)
+      throw error
+    }
+    // The listing's runtimeId can be null; a reply naming another runtime is a restart.
+    const runtimeId = first._meta?.runtimeId ?? null
+    if (runtimeId && server.runtimeId && runtimeId !== server.runtimeId) {
+      Object.assign(server, { plainOnly: false, refusal: null, refusedUntil: 0, refusals: 0 })
+    }
+    server.runtimeId = runtimeId ?? server.runtimeId
+    if (first.ok) {
+      server.parts = 0
+      return this.settle(server, first)
+    }
+    if (
+      (first.error.code === 'method_not_found' || first.error.code === 'forbidden') &&
+      first.error.message.includes(RUNTIME_RPC_CALL_IN_PARTS_METHOD)
+    ) {
+      server.plainOnly = true
+      const left =
+        timeoutMs === undefined
+          ? undefined
+          : { timeoutMs: Math.max(1, callerDeadline - performance.now()) }
+      return this.settle(server, await call(method, params, left))
+    }
+    if (first.error.code !== RUNTIME_RPC_REPLY_IN_PARTS_CODE) {
+      if (first.error.code !== RUNTIME_RPC_REPLY_TOO_LARGE_CODE) {
+        this.floorIfLarge(server)
+      }
+      return this.settle(server, first)
+    }
+    const handle = RuntimeRpcStagedReplyHandleSchema.safeParse(first.error.data)
+    server.parts = handle.success
+      ? (handle.data.partOffsets?.length ??
+        Math.ceil(handle.data.length / RUNTIME_RPC_STAGED_REPLY_PART_CHARS))
+      : 1
+    const deadline = performance.now() + PARTS_DEADLINE_MS
+    try {
+      const reply = await readRuntimeRpcStagedReply(
+        first,
+        (part) =>
+          // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the reader checks each part's text before using it.
+          call(RUNTIME_RPC_READ_STAGED_REPLY_METHOD, part, {
+            timeoutMs: Math.max(1, deadline - performance.now())
+          }) as Promise<RuntimeRpcResponse<RuntimeRpcStagedReplyPart>>,
+        {
+          code: RUNTIME_RPC_REPLY_IN_PARTS_CODE,
+          maxLength: MAX_JOINED_CHARS,
+          parse: parseJoinedReply
+        }
+      )
+      return this.settle(server, reply)
+    } catch (error) {
+      if (performance.now() < deadline) {
+        throw error
+      }
+      const message = 'The reply did not arrive in time.'
+      return this.settle(server, {
+        id: first.id,
+        ok: false,
+        error: { code: RUNTIME_RPC_REPLY_TOO_LARGE_CODE, message }
+      })
+    } finally {
+      // Anchored on completion, so a slow read spaces the next one by its full floor.
+      this.setFloor(server)
+    }
+  }
+
+  // A failure before the handle spaces retries only for a server already known to answer in parts.
+  private floorIfLarge(server: ServerReads): void {
+    if (server.parts > 0) {
+      this.setFloor(server)
+    }
+  }
+
+  private setFloor(server: ServerReads): void {
+    server.floorAt = performance.now() + jittered(FLOOR_MS_PER_PART * server.parts)
+  }
+
+  private settle(
+    server: ServerReads,
+    response: RuntimeRpcResponse<unknown>
+  ): RuntimeRpcResponse<unknown> {
+    if (response.ok) {
+      server.refusal = null
+      server.refusals = 0
+    } else if (response.error.code === RUNTIME_RPC_REPLY_TOO_LARGE_CODE) {
+      server.refusals += 1
+      server.refusal = response
+      const backoff = REFUSAL_BACKOFF_MS * 2 ** (server.refusals - 1)
+      server.refusedUntil = performance.now() + jittered(Math.min(backoff, MAX_REFUSAL_BACKOFF_MS))
+    }
+    return response
+  }
+}

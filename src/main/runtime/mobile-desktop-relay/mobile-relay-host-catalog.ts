@@ -15,7 +15,7 @@ import { coarsenRelayedWorktreePsRows } from '../rpc/workspace-client-views/work
 import type { WorkspaceSessionState } from '../../../shared/workspace-session/workspace-session-state-types'
 import { getWorkspaceSessionTabActivityIds } from '../../../shared/workspace-session/workspace-session-tab-activity'
 import { worktreeIdentityKey } from '../../../shared/worktree/id'
-import { SERVER_FETCH_TIMEOUT_MS } from './server-worktree-fetch'
+import { refreshRelayedRows } from './mobile-relay-host-rows-refresh'
 import { normalizePairedServerRow } from '../../../shared/sidebar-list/feed-facts/paired-server-rows'
 import type {
   MobileDesktopRelayHosts,
@@ -72,6 +72,8 @@ export type ServerWorktreeRows = {
   ) => readonly MobileRelayServerWorktreeRow[] | null
   /** When the fetch behind rows() was sent (performance.now()); null when rows() is. */
   sentAt: (environmentId: string, fence: string, mode?: ServerRowsMode) => number | null
+  /** A read now would wait out its floor or be refused, so the rows held are the answer. */
+  readDeferred?: (environmentId: string) => boolean
 }
 
 /** A paired server's workspace as the plugin host's active-workspace context needs it. */
@@ -234,7 +236,7 @@ export class MobileRelayHostCatalog {
 
   /** Calls `changed` when a server a connected phone read has new agent rows, so phones need not poll them. */
   publishRowChanges(changed: (hostId: `runtime:${string}`) => void): () => void {
-    const announcer = new RelayHostRowsAnnouncer(relayHostRowsSources(this.options.hosts), changed)
+    const announcer = new RelayHostRowsAnnouncer(relayHostRowsSources(this.options), changed)
     this.rowsAnnouncer = announcer
     return () => announcer.dispose()
   }
@@ -308,11 +310,12 @@ export class MobileRelayHostCatalog {
     const mode: ServerRowsMode =
       snapshotPoll && host.rowChanges === true && !exactBeside ? 'coarse' : 'exact'
     if (host.health === 'available' && !this.rowsStillCurrent(host, mode)) {
-      const refreshedListing = await withinFetchBound(
-        this.options.serverRows.refresh(host.environmentId, host, mode),
-        SERVER_FETCH_TIMEOUT_MS
+      const refreshedListing = await refreshRelayedRows(
+        this.options,
+        this.rowsAnnouncer,
+        host,
+        mode
       )
-      this.rowsAnnouncer?.refreshed(host.environmentId)
       postListing = refreshedListing ?? (await this.options.hosts.list())
     }
     const { environments, statusByEnvironmentId } = postListing

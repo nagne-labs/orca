@@ -69,7 +69,12 @@ export function relayedServer(options: {
   let failing = false
   let release: (() => void) | null = null
   let gate: Promise<void> | null = null
-  const call = vi.fn(async (_host: unknown, _method: string, params: Params) => {
+  const call = vi.fn(async (_host: unknown, method: string, sentParams: unknown) => {
+    // The desktop reads rows through rpc.callInParts; a reply this small answers in one.
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the desktop sends worktree.ps params, wrapped or not.
+    const params = (
+      method === 'rpc.callInParts' ? (sentParams as { params: unknown }).params : sentParams
+    ) as Params
     if (gate) {
       await gate
     }

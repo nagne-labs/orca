@@ -10,6 +10,7 @@ import type {
   MobileDesktopRelayListing
 } from './mobile-desktop-relay-hosts'
 import type { ServerRowsMode, ServerWorktreeRows } from './mobile-relay-host-catalog'
+import { ServerReadsInParts } from './server-reads-in-parts'
 import {
   describeRelayHost,
   relayHostFence,
@@ -40,6 +41,8 @@ export class OnDemandServerWorktreeRows implements ServerWorktreeRows {
   // Identity-scoped fetches prevent re-pairing from joining old-server work.
   private readonly refreshing = new Map<string, Promise<MobileDesktopRelayListing | undefined>>()
 
+  private readonly reads = new ServerReadsInParts()
+
   constructor(private readonly hosts: MobileDesktopRelayHosts) {}
 
   // Disconnects retain rows; prune only removed servers when syncing.
@@ -50,6 +53,7 @@ export class OnDemandServerWorktreeRows implements ServerWorktreeRows {
       for (const environmentId of cached.keys()) {
         if (!configured.has(environmentId)) {
           cached.delete(environmentId)
+          this.reads.forget(environmentId)
         }
       }
     }
@@ -83,6 +87,10 @@ export class OnDemandServerWorktreeRows implements ServerWorktreeRows {
     return cached && cached.fence === fence ? cached.rows : null
   }
 
+  readDeferred(environmentId: string): boolean {
+    return this.reads.deferred(environmentId)
+  }
+
   sentAt(environmentId: string, fence: string, mode: ServerRowsMode = 'exact'): number | null {
     const cached = this.slots[mode].get(environmentId)
     return cached && cached.fence === fence ? cached.sentAt : null
@@ -97,12 +105,18 @@ export class OnDemandServerWorktreeRows implements ServerWorktreeRows {
     // The entry this read is sent against; a delta applies to its rows only.
     const held = slot.get(host.environmentId)
     try {
-      const call = (method: 'worktree.ps', params: unknown) =>
-        this.hosts.call(host, method, params, {
-          // Bound the transport too, so the next poll cannot join an indefinitely hung call.
-          timeoutMs: SERVER_FETCH_TIMEOUT_MS,
-          expected: host.identity
-        })
+      const call = this.reads.forServer(
+        host.environmentId,
+        host.identity.runtimeId,
+        (method, params, options) =>
+          this.hosts.call(host, method, params, {
+            // Bound the transport too, so the next poll cannot join an indefinitely hung call.
+            timeoutMs: SERVER_FETCH_TIMEOUT_MS,
+            expected: host.identity,
+            ...options
+          }),
+        SERVER_FETCH_TIMEOUT_MS
+      )
       const fetched =
         mode === 'coarse'
           ? await fetchServerWorktreeSnapshot(
@@ -112,6 +126,10 @@ export class OnDemandServerWorktreeRows implements ServerWorktreeRows {
             )
           : await fetchServerWorktreeRows(host.environmentId, call)
       if (!fetched) {
+        // A refused list is not shown as current: phones hear the rows were never fetched.
+        if (this.reads.refused(host.environmentId) && slot.get(host.environmentId) === held) {
+          slot.delete(host.environmentId)
+        }
         return undefined
       }
       const postListing = await this.hosts.list()
