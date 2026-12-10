@@ -42,20 +42,18 @@ export function scanChromiumCookieRows(
     if (encBuf && encBuf.length > 0) {
       const version = cookieEncryptionVersion(encBuf)
       const appBoundIneligible = version === 'v20'
-      const keyringIneligible =
-        version === 'v11' &&
-        sourceKey?.mode === 'aes-128-cbc' &&
-        sourceKey.keyringUnavailable === true
       const raw =
-        sourceKey && !appBoundIneligible && !keyringIneligible
-          ? decryptCookieValueRaw(encBuf, sourceKey, domain)
-          : null
+        sourceKey && !appBoundIneligible ? decryptCookieValueRaw(encBuf, sourceKey, domain) : null
       if (!raw) {
         // Attribute failures while the encryption version is still available.
         context.decryptFailed++
         if (appBoundIneligible) {
           context.appBoundFailed++
-        } else if (keyringIneligible) {
+        } else if (
+          sourceKey?.mode === 'aes-128-cbc' &&
+          ((version === 'v11' && sourceKey.keyringUnavailable === true) ||
+            (version === 'v12' && !sourceKey.portalKeys?.length))
+        ) {
           context.keyringUnavailableFailed++
         }
         context.skipped++

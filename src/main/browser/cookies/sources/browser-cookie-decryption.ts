@@ -83,14 +83,18 @@ export function decryptCookieValueRaw(
   keyResult: EncryptionKeyResult,
   hostKey: string
 ): Buffer | null {
-  const decrypted = decryptChromiumEncryptedValue(encryptedBuffer, keyResult)
+  const decrypted = decryptChromiumEncryptedValue(encryptedBuffer, keyResult, (plaintext) =>
+    hasHostKeyHashPrefix(plaintext, hostKey)
+  )
   return decrypted && stripHmac(decrypted, hostKey)
 }
 
-/** Decrypts a v10/v11 `os_crypt` value with no cookie-specific prefix handling (e.g. saved passwords). */
+/** Decrypts a v10/v11/v12 `os_crypt` value with no cookie-specific prefix handling (e.g. saved passwords). */
 export function decryptChromiumEncryptedValue(
   encryptedBuffer: Buffer,
-  keyResult: EncryptionKeyResult
+  keyResult: EncryptionKeyResult,
+  // Proves a host-verified fallback key right; without it those keys are never tried.
+  verifyPlaintext?: (plaintext: Buffer) => boolean
 ): Buffer | null {
   if (!encryptedBuffer || encryptedBuffer.length === 0) {
     return null
@@ -104,8 +108,16 @@ export function decryptChromiumEncryptedValue(
     return decryptAes256Gcm(encryptedBuffer.subarray(3), keyResult.key)
   }
 
-  const key = version === 'v10' || version === 'v11' ? keyResult.keysByVersion[version] : undefined
-  if (!key) {
+  if (version === 'v12') {
+    for (const key of keyResult.portalKeys ?? []) {
+      const plaintext = decryptAes256Gcm(encryptedBuffer.subarray(3), key)
+      if (plaintext) {
+        return plaintext
+      }
+    }
+    return null
+  }
+  if (version !== 'v10' && version !== 'v11') {
     return null
   }
 
@@ -113,7 +125,18 @@ export function decryptChromiumEncryptedValue(
   if (!ciphertext.length) {
     return null
   }
+  const key = keyResult.keysByVersion[version]
+  const plaintext = key ? decryptAes128Cbc(ciphertext, key) : null
+  if (plaintext && (!verifyPlaintext || verifyPlaintext(plaintext))) {
+    return plaintext
+  }
+  const fallbackKey = verifyPlaintext && keyResult.hostVerifiedKeysByVersion?.[version]
+  const fallback = fallbackKey ? decryptAes128Cbc(ciphertext, fallbackKey) : null
+  // Pre-schema-24 rows carry no host hash, so an unverified primary result still stands.
+  return fallback && verifyPlaintext?.(fallback) ? fallback : plaintext
+}
 
+function decryptAes128Cbc(ciphertext: Buffer, key: Buffer): Buffer | null {
   try {
     const iv = Buffer.alloc(16, ' ')
     const decipher = createDecipheriv('aes-128-cbc', key, iv)
@@ -125,7 +148,7 @@ export function decryptChromiumEncryptedValue(
 }
 
 function decryptAes256Gcm(payload: Buffer, key: Buffer): Buffer | null {
-  // Windows GCM payload: 12-byte nonce, ciphertext, then 16-byte authentication tag.
+  // Windows and Linux v12 GCM payload: 12-byte nonce, ciphertext, then 16-byte authentication tag.
   if (payload.length < 12 + 16) {
     return null
   }
