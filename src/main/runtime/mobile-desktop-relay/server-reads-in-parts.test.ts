@@ -173,6 +173,7 @@ describe('ServerReadsInParts', () => {
       const server = stagingServer(new RuntimeRpcStagedReplies(() => 'rt-1'))
       const slowCall: ServerCall = async (method, params, options) => {
         if (method === 'rpc.readStagedReply') {
+          // ast-grep-ignore: test-no-real-time-wait -- fake timers drive this part's delay
           await new Promise((resolve) => setTimeout(resolve, 1_000))
         }
         return server.call(method, params, options)

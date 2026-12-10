@@ -69,31 +69,30 @@ export function relayedServer(options: {
   let failing = false
   let release: (() => void) | null = null
   let gate: Promise<void> | null = null
-  const call = vi.fn(async (_host: unknown, method: string, sentParams: unknown) => {
-    // The desktop reads rows through rpc.callInParts; a reply this small answers in one.
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the desktop sends worktree.ps params, wrapped or not.
-    const params = (
-      method === 'rpc.callInParts' ? (sentParams as { params: unknown }).params : sentParams
-    ) as Params
-    if (gate) {
-      await gate
+  const call = vi.fn(
+    async (_host: unknown, method: string, asked: Params & { params?: Params }) => {
+      // The desktop reads rows through rpc.callInParts; a reply this small answers in one.
+      const params = method === 'rpc.callInParts' ? (asked.params ?? {}) : asked
+      if (gate) {
+        await gate
+      }
+      if (failing) {
+        throw new Error('server unreachable')
+      }
+      let result = answer(params)
+      if (tamper && 'rowsFromBase' in result) {
+        result = tamper(result)
+        tamper = null
+      }
+      const literalRows = Array.isArray(result.worktrees)
+        ? result.worktrees.length
+        : Array.isArray(result.rowsFromBase)
+          ? result.rowsFromBase.filter((entry) => typeof entry !== 'number').length
+          : 0
+      sent.push({ params, literalRows })
+      return { id: 'call', ok: true as const, result, _meta: { runtimeId: 'rt-1' } }
     }
-    if (failing) {
-      throw new Error('server unreachable')
-    }
-    let result = answer(params)
-    if (tamper && 'rowsFromBase' in result) {
-      result = tamper(result)
-      tamper = null
-    }
-    const literalRows = Array.isArray(result.worktrees)
-      ? result.worktrees.length
-      : Array.isArray(result.rowsFromBase)
-        ? result.rowsFromBase.filter((entry) => typeof entry !== 'number').length
-        : 0
-    sent.push({ params, literalRows })
-    return { id: 'call', ok: true as const, result, _meta: { runtimeId: 'rt-1' } }
-  })
+  )
   let environments = [ENVIRONMENT]
   const listing = (): MobileDesktopRelayListing => ({
     environments,
